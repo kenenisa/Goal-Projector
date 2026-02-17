@@ -482,6 +482,22 @@ tr:last-child td { border-bottom: none; }
   font-weight: 700;
 }
 
+.cal-day.payday {
+  border-color: var(--accent);
+  background: rgba(79, 140, 255, 0.06);
+}
+
+.cal-day .day-payment {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.cal-day.target-reached .day-payment {
+  color: var(--green);
+}
+
 .cal-day.empty {
   background: transparent;
   min-height: 0;

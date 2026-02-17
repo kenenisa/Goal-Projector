@@ -110,60 +110,93 @@
   }
 
   // ===== CALCULATION =====
-  function getDailyRate(src) {
+
+  // How many days between payments for this source
+  function getFrequencyDays(src) {
     switch (src.frequencyType) {
-      case 'weekly': return src.amount / 7;
-      case 'biweekly': return src.amount / 14;
-      case 'monthly': return src.amount / 30;
-      case 'custom': return src.customDays > 0 ? src.amount / src.customDays : 0;
-      default: return 0;
+      case 'weekly': return 7;
+      case 'biweekly': return 14;
+      case 'monthly': return 30;
+      case 'custom': return src.customDays > 0 ? src.customDays : 1;
+      default: return 1;
     }
   }
 
-  function getActiveDailyRateForDay(date) {
+  // Average daily rate (for display purposes only)
+  function getDailyRate(src) {
+    return src.amount / getFrequencyDays(src);
+  }
+
+  // Does a specific income source pay out on this date?
+  function isPayday(src, date) {
     const d = stripTime(date);
+    const start = src.startDate ? stripTime(new Date(src.startDate)) : stripTime(new Date());
+    if (d < start) return false;
+    const diff = daysBetween(start, d);
+    if (diff < 0) return false;
+    const interval = getFrequencyDays(src);
+    return diff % interval === 0;
+  }
+
+  // Total payments landing on a specific date across all active sources
+  function getPaymentsOnDay(date) {
     let total = 0;
     for (const src of state.incomeSources) {
       if (!src.isActive) continue;
-      const start = src.startDate ? stripTime(new Date(src.startDate)) : stripTime(new Date(0));
-      if (d >= start) {
-        total += getDailyRate(src);
+      if (isPayday(src, date)) {
+        total += src.amount;
       }
     }
     return total;
   }
 
-  function getTotalDailyRate() {
-    const today = stripTime(new Date());
-    return getActiveDailyRateForDay(today);
+  // Check if any active income exists (for "no income" messaging)
+  function hasActiveIncome() {
+    return state.incomeSources.some(s => s.isActive);
   }
 
-  function getProjectedBalanceOnDay(dayOffset) {
-    const today = stripTime(new Date());
-    let balance = state.actualBalance;
-    for (let i = 1; i <= dayOffset; i++) {
-      const d = addDays(today, i);
-      balance += getActiveDailyRateForDay(d);
+  // Average daily rate across all active sources (for status display)
+  function getAvgDailyRate() {
+    let total = 0;
+    for (const src of state.incomeSources) {
+      if (!src.isActive) continue;
+      total += getDailyRate(src);
     }
-    return balance;
+    return total;
+  }
+
+  // Build a projection array: balance for each day from today onward
+  // Returns array of { date, balance, payment } up to maxDays or until target is hit
+  function buildProjection(maxDays) {
+    const today = stripTime(new Date());
+    const result = [];
+    let balance = state.actualBalance;
+
+    // Day 0 = today (no new payment counted for today itself)
+    result.push({ date: new Date(today), balance, payment: 0 });
+
+    for (let i = 1; i <= maxDays; i++) {
+      const d = addDays(today, i);
+      const payment = getPaymentsOnDay(d);
+      balance += payment;
+      result.push({ date: d, balance, payment });
+    }
+    return result;
   }
 
   function getDaysRemaining() {
     if (state.actualBalance >= state.targetAmount) return 0;
-    const todayDailyRate = getTotalDailyRate();
-    if (todayDailyRate <= 0) return Infinity;
+    if (!hasActiveIncome()) return Infinity;
 
-    // Walk day by day to account for future-starting income sources
     const today = stripTime(new Date());
     let balance = state.actualBalance;
-    let days = 0;
     const maxDays = 3650; // 10 year cap
-    while (balance < state.targetAmount && days < maxDays) {
-      days++;
-      const d = addDays(today, days);
-      balance += getActiveDailyRateForDay(d);
+    for (let i = 1; i <= maxDays; i++) {
+      const d = addDays(today, i);
+      balance += getPaymentsOnDay(d);
+      if (balance >= state.targetAmount) return i;
     }
-    return days >= maxDays ? Infinity : days;
+    return Infinity;
   }
 
   function getProjectedDate() {
@@ -198,7 +231,7 @@
     dom.targetAmount.value = state.targetAmount;
     dom.actualBalance.value = state.actualBalance;
 
-    const daily = getTotalDailyRate();
+    const daily = getAvgDailyRate();
     dom.dailyIncome.textContent = formatCurrency(daily);
 
     const days = getDaysRemaining();
@@ -248,7 +281,7 @@
         <td>${escHtml(src.name)}</td>
         <td>${formatCurrency(src.amount)}</td>
         <td>${freqLabel}</td>
-        <td>${formatCurrency(getDailyRate(src))}/day</td>
+        <td>${formatCurrency(getDailyRate(src))}/day avg</td>
         <td>${src.startDate || '—'}</td>
         <td>
           <label class="toggle">
@@ -286,6 +319,11 @@
     const lastDay = new Date(year, month + 1, 0);
     const startDow = firstDay.getDay(); // 0=Sun
 
+    // Build projection far enough to cover this month
+    const lastDayOffset = daysBetween(today, stripTime(lastDay));
+    const neededDays = Math.max(0, lastDayOffset);
+    const projection = buildProjection(neededDays);
+
     // Empty leading cells
     for (let i = 0; i < startDow; i++) {
       const cell = document.createElement('div');
@@ -301,11 +339,11 @@
       const cellKey = toDateKey(cellDate);
       const dayOffset = daysBetween(today, stripTime(cellDate));
 
-      let projBal;
-      if (dayOffset <= 0) {
-        projBal = state.actualBalance;
-      } else {
-        projBal = getProjectedBalanceOnDay(dayOffset);
+      let projBal = state.actualBalance;
+      let payment = 0;
+      if (dayOffset >= 0 && dayOffset < projection.length) {
+        projBal = projection[dayOffset].balance;
+        payment = projection[dayOffset].payment;
       }
 
       const cell = document.createElement('div');
@@ -319,9 +357,15 @@
       if (dayOffset >= 0 && projBal >= state.targetAmount) {
         cell.classList.add('target-reached');
       }
+      if (dayOffset > 0 && payment > 0) {
+        cell.classList.add('payday');
+      }
+
+      const payLabel = (dayOffset > 0 && payment > 0) ? `<span class="day-payment">+${formatCurrency(payment)}</span>` : '';
 
       cell.innerHTML = `
         <span class="day-num">${d}</span>
+        ${payLabel}
         <span class="day-balance">${dayOffset >= 0 ? formatCurrency(projBal) : ''}</span>
       `;
       grid.appendChild(cell);
@@ -332,16 +376,16 @@
   function renderChart() {
     const days = getDaysRemaining();
     const chartDays = days === Infinity || days === 0 ? 180 : Math.min(days + 14, 365);
-    const today = stripTime(new Date());
+
+    const projection = buildProjection(chartDays);
 
     const labels = [];
     const data = [];
     const targetLine = [];
 
-    for (let i = 0; i <= chartDays; i++) {
-      const d = addDays(today, i);
-      labels.push(formatDateShort(d));
-      data.push(parseFloat(getProjectedBalanceOnDay(i).toFixed(2)));
+    for (const p of projection) {
+      labels.push(formatDateShort(p.date));
+      data.push(parseFloat(p.balance.toFixed(2)));
       targetLine.push(state.targetAmount);
     }
 
@@ -364,7 +408,7 @@
             borderColor: '#4f8cff',
             backgroundColor: 'rgba(79,140,255,0.08)',
             fill: true,
-            tension: 0.1,
+            stepped: 'after',
             pointRadius: 0,
             borderWidth: 2,
           },
